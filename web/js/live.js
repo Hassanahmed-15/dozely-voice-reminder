@@ -52,8 +52,8 @@ export class Player {
 }
 
 export class LiveBrain {
-  constructor({ getAccessCode, instruction, tools, onTool, onUserText, onBotText, onState, onLevel, onClose, getVoice }) {
-    Object.assign(this, { getAccessCode, instruction, tools, onTool, onUserText, onBotText, onState, onLevel, onClose, getVoice });
+  constructor({ getAccessCode, instruction, tools, onTool, onUserText, onBotText, onState, onLevel, onClose, getVoice, getVocabulary }) {
+    Object.assign(this, { getAccessCode, instruction, tools, onTool, onUserText, onBotText, onState, onLevel, onClose, getVoice, getVocabulary });
     this.player = new Player((v) => this.onLevel?.(v));
     this.player.onIdle = () => { if (!this.listening) this.onState?.("idle"); };
     this.session = null;
@@ -77,7 +77,8 @@ export class LiveBrain {
         tools: [{ functionDeclarations: this.tools }],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.getVoice() } } },
         outputAudioTranscription: {},
-        inputAudioTranscription: {},
+        // Urdu first, so speech is written in Urdu script (not Hindi); medicine names as vocabulary.
+        inputAudioTranscription: { languageCodes: ["ur-PK", "en-US"], customVocabulary: (this.getVocabulary?.() || []).slice(0, 100) },
       },
       callbacks: {
         onopen: () => {},

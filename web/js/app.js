@@ -92,7 +92,7 @@ async function think(text, voice = null) {
   if (ai.on && live) {
     try {
       const msg = voice
-        ? `[Dozely model voice] Rough phonetic reading: "${voice.heard}". Tablet detector: ${voice.tablet_found ? voice.tablet : `not sure (closest ${voice.tablet})`}. Time detector: ${voice.time_found ? `${voice.hour}:${pad(voice.minute)} ${voice.period}` : "no time found"}.${active ? ` (An alarm is ringing now for ${active.tablet}.)` : ""}`
+        ? `[Dozely model voice] Rough phonetic reading: "${voice.heard}". Detector guesses (they can be wrong; if they disagree with the sounds, trust the sounds): medicine ${voice.tablet_found ? voice.tablet : `unsure, closest ${voice.tablet}`}; time ${voice.time_found ? `${voice.hour}:${pad(voice.minute)}, part of day ${voice.period}` : "none found"}.${active ? ` (An alarm is ringing now for ${active.tablet}.)` : ""}`
         : active ? `${text}\n(An alarm is ringing now for ${active.tablet}.)` : text;
       await live.sendText(msg);
       return;
@@ -439,6 +439,7 @@ async function checkAi() {
     live = live || new liveMod.LiveBrain({
       getAccessCode: () => store.settings.accessCode,
       getVoice: () => store.settings.voice,
+      getVocabulary: () => [...new Set([...store.reminders.map((r) => r.tablet), ...(ear.assets ? ear.tabletNames.map((t) => t.latin) : [])])],
       instruction: () => systemInstruction(store),
       tools: TOOL_DECLARATIONS,
       onTool: async (name, args) => (tools[name] ? tools[name](args) : { ok: false, error: "unknown tool" }),

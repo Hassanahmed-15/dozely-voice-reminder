@@ -17,7 +17,8 @@ export default async function handler(req, res) {
         uses: 1,
         expireTime: new Date(now + 30 * 60 * 1000).toISOString(),
         newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
-        liveConnectConstraints: { model: LIVE_MODEL },
+        // No liveConnectConstraints: setting them locks the whole session config to the token's,
+        // which silently drops the page's system instruction, tools and voice.
       },
     });
     res.setHeader("cache-control", "no-store");
