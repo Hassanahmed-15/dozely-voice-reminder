@@ -9,6 +9,40 @@ The speech model is **trained from scratch**, with no Whisper or other pretraine
 - **Train it on a free GPU:** [Open the notebook in Colab](https://colab.research.google.com/github/Hassanahmed-15/dozely-voice-reminder/blob/main/colab/train_voice_model.ipynb)
 - **Team report (plain-language explanation):** [docs/Dozely_Project_Report.pdf](docs/Dozely_Project_Report.pdf)
 
+## The voice assistant (website)
+
+```
+ voice ──► Ear ──────────────► Brain ───────────────► Voice + actions
+           Dozely model          Gemini 4 Live          spoken reply, captions
+           (ours, in browser)    (or on-device:         reminders added / deleted /
+           or Gemini Live         our intent model       snoozed / marked taken,
+                                  + parser, offline)     alarm that speaks
+ typing ───────────────────────►
+```
+
+- **Ear:** our speech model runs in the browser. Its rough phonetic reading plus the tablet/time detector go to the brain.
+  In Settings you can switch the ear to Gemini, which is more accurate but uses Google's pretrained recognizer.
+- **Brain:** Gemini 4 Live through the Live API, with tools for every reminder action. Without a key, or offline, our own
+  intent model (`src/train_intent.py`, 92% on 50 fresh sentences) and the time parser take over.
+- **Live:** hands-free conversation, talk and interrupt naturally (Gemini Live).
+- **Alarm:** full-screen, chime plus a spoken reminder in Urdu and English on a loop, until Taken or Snooze. The voice is
+  recorded ahead of time with Gemini and cached, so it still speaks offline.
+
+### Turn on the Gemini brain
+
+The page works without it (on-device brain). To enable Gemini, add an API key from Google AI Studio to the Vercel project,
+then redeploy:
+
+```bash
+cd web
+vercel env add GEMINI_API_KEY production      # paste the key when asked
+vercel env add ACCESS_CODE production         # optional: visitors must enter this code in Settings
+vercel deploy --prod
+```
+
+`LIVE_MODEL` (default `gemini-4-live`) can be set the same way to switch models. The key never reaches the browser:
+`web/api/live-token.js` hands out short-lived, single-use tokens.
+
 ## How it works, in one paragraph
 
 The model listens to audio and writes down the **sounds** it hears (phones such as *p, a, n*), not words.
@@ -47,9 +81,10 @@ src/                      the whole pipeline (Python)
   calibrate.py            choose the "not found" cut-offs (saves thresholds.json)
   export_web.py           export the model to ONNX and the decoder data to JSON
   build_colab.py          build the Colab notebook from the files in src/
+  train_intent.py         intent model: what the user wants (ours, runs in the browser)
 colab/train_voice_model.ipynb   the same training pipeline, for Google Colab
 checkpoints/model_best.pt       the trained model
-web/                      the test page deployed on Vercel (runs fully in the browser)
+web/                      the voice assistant website (Vercel): js/ app code, api/ token endpoint, model.onnx
 logs/                     training history and test results
 docs/                     the team report (PDF)
 ```
