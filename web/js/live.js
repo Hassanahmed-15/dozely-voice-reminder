@@ -1,9 +1,9 @@
-// Gemini Live: the cloud brain and voice. Text or audio in, spoken audio out, tools for reminders.
+// Gemini Live: the cloud brain and voice. Text or audio in, spoken audio out, tools for every action.
 import { GoogleGenAI, Modality } from "../vendor/genai.mjs";
 import { Mic, toPcm16Base64, base64ToInt16 } from "./mic.js";
 
-export async function fetchToken(accessCode) {
-  const r = await fetch("api/live-token", { method: "POST", headers: { "content-type": "application/json", "x-access-code": accessCode || "" }, body: "{}" });
+export async function fetchToken() {
+  const r = await fetch("api/live-token", { method: "POST", headers: { "content-type": "application/json" }, body: "{}", credentials: "same-origin" });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || `token request failed (${r.status})`), { status: r.status });
   return j; // { token, model }
@@ -11,8 +11,9 @@ export async function fetchToken(accessCode) {
 
 /** Plays 24 kHz PCM chunks back to back and reports the output level. */
 export class Player {
-  constructor(onLevel = () => {}) { this.onLevel = onLevel; this.sources = new Set(); }
-  ensure() {
+  constructor(onLevel = () => {}) { this.onLevel = onLevel; this.sources = new Set(); this.quietUntil = 0; }
+  /** Call inside a tap/click so mobile browsers allow sound. */
+  prime() {
     if (!this.ctx) {
       this.ctx = new AudioContext();
       this.analyser = this.ctx.createAnalyser();
@@ -21,10 +22,12 @@ export class Player {
       this.head = 0;
       const buf = new Float32Array(512);
       const tick = () => {
-        this.analyser.getFloatTimeDomainData(buf);
-        let s = 0;
-        for (const x of buf) s += x * x;
-        if (this.sources.size) this.onLevel(Math.min(1, Math.sqrt(s / buf.length) * 5));
+        if (this.sources.size) {
+          this.analyser.getFloatTimeDomainData(buf);
+          let s = 0;
+          for (const x of buf) s += x * x;
+          this.onLevel(Math.min(1, Math.sqrt(s / buf.length) * 5));
+        }
         requestAnimationFrame(tick);
       };
       tick();
@@ -33,7 +36,7 @@ export class Player {
     return this.ctx;
   }
   play(int16, rate = 24000) {
-    const ctx = this.ensure();
+    const ctx = this.prime();
     const f = new Float32Array(int16.length);
     for (let i = 0; i < int16.length; i++) f[i] = int16[i] / 32768;
     const b = ctx.createBuffer(1, f.length, rate);
@@ -41,55 +44,69 @@ export class Player {
     const src = ctx.createBufferSource();
     src.buffer = b;
     src.connect(this.analyser);
-    this.head = Math.max(this.head, ctx.currentTime + 0.03);
+    this.head = Math.max(this.head, ctx.currentTime + 0.04);
     src.start(this.head);
     this.head += b.duration;
     this.sources.add(src);
-    src.onended = () => { this.sources.delete(src); if (!this.sources.size) this.onIdle?.(); };
+    src.onended = () => {
+      this.sources.delete(src);
+      if (!this.sources.size) { this.quietUntil = performance.now() + 450; this.onIdle?.(); }
+    };
   }
-  get busy() { return this.sources.size > 0; }
-  stop() { for (const s of this.sources) { try { s.stop(); } catch {} } this.sources.clear(); this.head = 0; }
+  /** True while speaking and for a moment after, so the mic does not hear our own voice. */
+  get busy() { return this.sources.size > 0 || performance.now() < this.quietUntil; }
+  stop() { for (const s of this.sources) { try { s.stop(); } catch {} } this.sources.clear(); this.head = 0; this.quietUntil = performance.now() + 250; }
 }
 
 export class LiveBrain {
-  constructor({ getAccessCode, instruction, tools, onTool, onUserText, onBotText, onState, onLevel, onClose, getVoice, getVocabulary }) {
-    Object.assign(this, { getAccessCode, instruction, tools, onTool, onUserText, onBotText, onState, onLevel, onClose, getVoice, getVocabulary });
+  constructor(o) {
+    Object.assign(this, o); // instruction, tools, onTool, onUserText, onBotText, onState, onLevel, onClose, getVoice, getVocabulary
     this.player = new Player((v) => this.onLevel?.(v));
-    this.player.onIdle = () => { if (!this.listening) this.onState?.("idle"); };
+    this.player.onIdle = () => { if (!this.dropping) this.onState?.(this.listening ? "listening" : "idle"); };
     this.session = null;
     this.listening = false;
+    this.dropping = false;
   }
 
   get open() { return !!this.session; }
 
-  async connect({ listen = false } = {}) {
+  async connect() {
     if (this.session) return;
-    this.onState?.("thinking");
-    const { token, model } = await fetchToken(this.getAccessCode());
-    const ai = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: "v1beta" } });
-    let ready;
-    const setupDone = new Promise((r) => (ready = r));
-    this.session = await ai.live.connect({
-      model,
-      config: {
-        responseModalities: [Modality.AUDIO],
-        systemInstruction: { parts: [{ text: this.instruction() }] },
-        tools: [{ functionDeclarations: this.tools }],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.getVoice() } } },
-        outputAudioTranscription: {},
-        // Urdu first, so speech is written in Urdu script (not Hindi); medicine names as vocabulary.
-        inputAudioTranscription: { languageCodes: ["ur-PK", "en-US"], customVocabulary: (this.getVocabulary?.() || []).slice(0, 100) },
-      },
-      callbacks: {
-        onopen: () => {},
-        onmessage: (m) => { if (m.setupComplete) ready(); this.message(m); },
-        onerror: (e) => console.warn("live error", e?.message || e),
-        onclose: (e) => { this.session = null; this.listening = false; this.mic?.stop(); this.onClose?.(e?.reason || ""); },
-      },
-    });
-    await Promise.race([setupDone, new Promise((r) => setTimeout(r, 4000))]);
-    this.touch();
-    if (listen) await this.startListening();
+    if (this.connecting) return this.connecting;
+    this.connecting = (async () => {
+      this.onState?.("thinking");
+      const { token, model } = await fetchToken();
+      const ai = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: "v1beta" } });
+      let ready;
+      const setupDone = new Promise((r) => (ready = r));
+      this.session = await ai.live.connect({
+        model,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          systemInstruction: { parts: [{ text: this.instruction() }] },
+          tools: [{ functionDeclarations: this.tools }],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.getVoice() } } },
+          outputAudioTranscription: {},
+          // Urdu first so speech is written in Urdu script, not Hindi; medicine names as vocabulary.
+          inputAudioTranscription: { languageCodes: ["ur-PK", "en-US"], customVocabulary: (this.getVocabulary?.() || []).slice(0, 100) },
+        },
+        callbacks: {
+          onopen: () => {},
+          onmessage: (m) => { if (m.setupComplete) ready(); this.message(m); },
+          onerror: (e) => console.warn("live error", e?.message || e),
+          onclose: (e) => {
+            const wasListening = this.listening;
+            this.session = null;
+            this.listening = false;
+            this.mic?.stop(); this.mic = null;
+            this.onClose?.(e?.reason || "", wasListening);
+          },
+        },
+      });
+      await Promise.race([setupDone, new Promise((r) => setTimeout(r, 5000))]);
+      this.touch();
+    })();
+    try { await this.connecting; } finally { this.connecting = null; }
   }
 
   touch() {
@@ -101,13 +118,19 @@ export class LiveBrain {
   async message(m) {
     const sc = m.serverContent;
     if (sc) {
-      if (sc.interrupted) this.player.stop();
-      for (const p of sc.modelTurn?.parts || []) {
-        if (p.inlineData?.data) { this.onState?.("speaking"); this.player.play(base64ToInt16(p.inlineData.data)); }
+      if (sc.interrupted) { this.player.stop(); this.dropping = false; }
+      if (!this.dropping) {
+        for (const p of sc.modelTurn?.parts || []) {
+          if (p.inlineData?.data) { this.onState?.("speaking"); this.player.play(base64ToInt16(p.inlineData.data)); }
+        }
+        if (sc.outputTranscription?.text) this.onBotText?.(sc.outputTranscription.text);
       }
       if (sc.inputTranscription?.text) this.onUserText?.(sc.inputTranscription.text);
-      if (sc.outputTranscription?.text) this.onBotText?.(sc.outputTranscription.text);
-      if (sc.turnComplete) { this.onBotText?.(null); if (!this.player.busy) this.onState?.(this.listening ? "listening" : "idle"); }
+      if (sc.turnComplete) {
+        this.dropping = false;
+        this.onBotText?.(null);
+        if (!this.player.busy) this.onState?.(this.listening ? "listening" : "idle");
+      }
     }
     if (m.toolCall?.functionCalls?.length) {
       this.onState?.("thinking");
@@ -122,28 +145,35 @@ export class LiveBrain {
     this.touch();
   }
 
+  /** Stop Dozely talking (tap on the orb). The rest of that reply is skipped. */
+  interrupt() { if (this.player.sources.size) { this.player.stop(); this.dropping = true; this.onState?.(this.listening ? "listening" : "idle"); } }
+
   async sendText(text) {
     await this.connect();
     this.player.stop();
+    this.dropping = false;
     this.onState?.("thinking");
     this.session.sendClientContent({ turns: [{ role: "user", parts: [{ text }] }], turnComplete: true });
     this.touch();
   }
 
   async startListening() {
+    this.player.prime();
     await this.connect();
     this.listening = true;
-    let pending = [];
-    let n = 0;
+    let pending = [], n = 0;
     this.mic = new Mic({
       onLevel: (v) => { if (!this.player.busy) this.onLevel?.(v); },
       onChunk: (x) => {
+        // Half duplex: while Dozely speaks (and just after), the speakers would leak into the mic and
+        // Gemini would hear itself. Those chunks are dropped.
+        if (this.player.busy) { pending = []; n = 0; return; }
         pending.push(x); n += x.length;
-        if (n >= 1600) { // every 0.1 s
+        if (n >= 1600) {
           const all = new Float32Array(n); let o = 0;
           for (const c of pending) { all.set(c, o); o += c.length; }
           pending = []; n = 0;
-          this.session?.sendRealtimeInput({ audio: { data: toPcm16Base64(all), mimeType: "audio/pcm;rate=16000" } });
+          try { this.session?.sendRealtimeInput({ audio: { data: toPcm16Base64(all), mimeType: "audio/pcm;rate=16000" } }); } catch {}
         }
       },
     });
@@ -167,8 +197,8 @@ export class LiveBrain {
 }
 
 /** Ask Gemini to read one sentence aloud and return the audio (24 kHz Int16), for alarms. */
-export async function speakExactly(text, { voice, accessCode, timeoutMs = 20000 }) {
-  const { token, model } = await fetchToken(accessCode);
+export async function speakExactly(text, { voice, timeoutMs = 20000 }) {
+  const { token, model } = await fetchToken();
   const ai = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: "v1beta" } });
   const parts = [];
   let done;

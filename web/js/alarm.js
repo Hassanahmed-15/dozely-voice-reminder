@@ -86,9 +86,9 @@ export class Ringer {
   }
 }
 
-export function alarmLines(tablet, name, mode) {
-  const ur = `${name ? name + "، " : ""}آپ کی ${tablet} لینے کا وقت ہو گیا ہے۔ آپ کا ٹائم ہو چکا ہے، دوا لے لیں۔`;
-  const en = `${name ? name + ", " : ""}it's time to take your ${tablet}. Your medicine time is now.`;
+export function alarmLines(tablet, name, mode, { last = false } = {}) {
+  const ur = `${name ? name + "، " : ""}آپ کی ${tablet} لینے کا وقت ہو گیا ہے۔ آپ کا ٹائم ہو چکا ہے، دوا لے لیں۔${last ? " یہ آخری خوراک ہے، آج ہی اور دوا لے آئیں۔" : ""}`;
+  const en = `${name ? name + ", " : ""}it's time to take your ${tablet}. Your medicine time is now.${last ? " This is your last dose, please buy more today." : ""}`;
   if (mode === "ur") return [{ text: ur, lang: "ur" }];
   if (mode === "en") return [{ text: en, lang: "en" }];
   return [{ text: ur, lang: "ur" }, { text: en, lang: "en" }];

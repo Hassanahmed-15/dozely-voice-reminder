@@ -2,146 +2,22 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Dozely Medicine Assistant</title>
-<meta name="description" content="Dozely is a voice assistant for your medicines. Speak or type in Urdu, Roman Urdu or English.">
-<meta name="theme-color" content="#06090b">
+<meta name="description" content="Dozely reminds you to take your medicines, in Urdu, Roman Urdu or English. Talk to it, scan prescriptions, track pills, blood pressure and sugar.">
+<meta name="theme-color" content="#0c9f7b">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Nastaliq+Urdu:wght@400;600&family=Caveat:wght@600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/app.css">
+<script>try { const t = JSON.parse(localStorage.getItem("dozely.v3") || "{}").settings?.theme; if (t && t !== "auto") document.documentElement.dataset.theme = t; } catch {}</script>
 </head>
 <body>
-<canvas id="orb" aria-hidden="true"></canvas>
-<div class="grain" aria-hidden="true"></div>
-
-<div class="app">
-  <header class="top">
-    <a class="brand" href="./" aria-label="Dozely home">
-      <svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="bg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5ef2c8"/><stop offset="1" stop-color="#8b7bff"/></linearGradient></defs><rect x="4" y="13" width="32" height="14" rx="7" fill="none" stroke="url(#bg1)" stroke-width="2.4"/><rect x="20" y="13" width="16" height="14" rx="7" fill="url(#bg1)"/><circle cx="12" cy="20" r="2.2" fill="#5ef2c8"/></svg>
-      <span>dozely</span>
-    </a>
-    <div class="chips">
-      <span class="chip" id="chip-ear" title="Which speech recognizer is listening"><i></i><b>Ear</b> <em>Dozely model</em></span>
-      <span class="chip" id="chip-brain" title="What understands and answers"><i></i><b>Brain</b> <em>starting…</em></span>
-    </div>
-    <div class="top-right">
-      <button class="chip warn" id="unlock" title="Browsers only allow sound after you tap the page once">🔔 Tap to enable alarm sound</button>
-      <time id="clock" class="clock">--:--</time>
-      <button class="icon-btn" id="open-settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm8.2-2.4.1-1.1-.1-1.1 2-1.6-2-3.4-2.4 1a8 8 0 0 0-1.9-1.1L15.6 3h-4l-.4 2.7c-.7.3-1.3.7-1.9 1.1l-2.4-1-2 3.4 2 1.6-.1 1.1.1 1.1-2 1.6 2 3.4 2.4-1c.6.4 1.2.8 1.9 1.1l.4 2.7h4l.4-2.7c.7-.3 1.3-.7 1.9-1.1l2.4 1 2-3.4-2-1.6Z"/></svg></button>
-    </div>
-  </header>
-
-  <main class="stage">
-    <section class="hero" aria-live="polite">
-      <p class="greet" id="greet">Assalam-o-alaikum</p>
-      <div class="orb-space" id="orb-space">
-        <button class="orb-hit" id="orb-hit" aria-label="Tap to talk"></button>
-        <span class="state" id="state">Tap the orb or the mic to talk</span>
-      </div>
-      <div class="captions">
-        <p class="cap-user" id="cap-user" dir="auto"></p>
-        <p class="cap-bot" id="cap-bot" dir="auto"><span class="display">How can I help with your medicines today?</span></p>
-        <div class="confirm" id="confirm" hidden>
-          <div class="confirm-head"><span>Add this reminder?</span><button class="x" id="c-cancel" aria-label="Cancel">✕</button></div>
-          <div class="confirm-grid">
-            <label>Medicine<input id="c-tablet" type="text" list="tablet-list" dir="auto" autocomplete="off"></label>
-            <label>Time<input id="c-time" type="time"></label>
-          </div>
-          <div class="ampm" id="ampm" hidden><span>AM or PM?</span><button data-ap="am">AM</button><button data-ap="pm">PM</button></div>
-          <div class="confirm-actions"><button class="btn glow" id="c-save">Save reminder</button><a id="c-download" class="link" hidden download>Save recording</a></div>
-          <details class="heard"><summary>What the Dozely model heard</summary><p id="c-heard"></p></details>
-        </div>
-      </div>
-      <div class="suggest" id="suggest">
-        <button>Panadol raat 10 baje yaad dilana</button>
-        <button>What do I take today?</button>
-        <button>Maine Augmentin le li</button>
-        <button>رات نو بجے بروفین</button>
-        <button>Can I take Brufen on an empty stomach?</button>
-      </div>
-    </section>
-
-    <aside class="today" id="today">
-      <button class="today-handle" id="today-handle" aria-expanded="false"><span>Today</span><em id="today-mini">No doses yet</em></button>
-      <div class="today-body">
-        <div class="today-top">
-          <svg class="ring" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="50" class="ring-bg"/><circle cx="60" cy="60" r="50" class="ring-fg" id="ring-fg"/></svg>
-          <div class="ring-text"><b id="ring-num">0/0</b><span>taken today</span></div>
-          <div class="next"><span>Next dose</span><b id="next-name">—</b><em id="next-in"></em></div>
-        </div>
-        <ol class="timeline" id="timeline"></ol>
-        <p class="empty" id="empty">Say <span class="display">“Panadol raat 10 baje”</span> to add your first reminder.</p>
-      </div>
-    </aside>
-  </main>
-
-  <footer class="dock">
-    <form class="ask" id="ask" autocomplete="off">
-      <input id="text" dir="auto" placeholder="Type in Urdu, Roman Urdu or English…" aria-label="Message">
-      <button class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-4 16-4-6-8-2Z"/></svg></button>
-    </form>
-    <button class="mic" id="mic" aria-label="Hold or tap to speak">
-      <svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
-      <span class="mic-ring"></span>
-    </button>
-    <button class="live" id="live" aria-pressed="false" title="Hands-free conversation with Gemini Live">
-      <svg viewBox="0 0 24 24"><path d="M3 12h2m2-4v8m4-11v14m4-10v6m4-3h2" stroke-linecap="round"/></svg><span>Live</span>
-    </button>
-  </footer>
-</div>
-
-<datalist id="tablet-list"></datalist>
-
-<div class="sheet" id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
-  <div class="sheet-card">
-    <div class="sheet-head"><h2 id="settings-title">Settings</h2><button class="x" id="close-settings" aria-label="Close">✕</button></div>
-    <label class="field">Your name <input id="s-name" placeholder="e.g. Hassan" autocomplete="name"></label>
-    <div class="field">Who listens when you tap the mic
-      <div class="seg" id="s-ear">
-        <button data-v="dozely">Dozely model <small>our own, trained from scratch</small></button>
-        <button data-v="gemini">Gemini <small>more accurate, by Google</small></button>
-      </div>
-    </div>
-    <label class="field">Reply language
-      <select id="s-lang"><option value="auto">Same as I speak</option><option value="ur">Urdu</option><option value="en">English</option></select>
-    </label>
-    <label class="field">Assistant voice
-      <select id="s-voice"><option>Kore</option><option>Sulafat</option><option>Leda</option><option>Zephyr</option><option>Puck</option><option>Charon</option><option>Gacrux</option></select>
-    </label>
-    <label class="field">Alarm says
-      <select id="s-alarm"><option value="both">Urdu, then English</option><option value="ur">Urdu only</option><option value="en">English only</option></select>
-    </label>
-    <label class="field" id="s-code-wrap" hidden>Access code <input id="s-code" type="password" autocomplete="off"></label>
-    <div class="row-btns">
-      <button class="btn" id="s-test">Test alarm now</button>
-      <button class="btn" id="s-notify">Enable notifications</button>
-      <button class="btn" id="s-wake">Keep screen on</button>
-    </div>
-    <p class="fine">Alarms ring while this page is open. On a phone, add it to your home screen and keep the screen on. Reminders stay on this device. The Dozely speech model runs entirely in your browser; Gemini features send your words to Google.</p>
-    <button class="btn danger" id="s-clear">Delete all reminders</button>
-  </div>
-</div>
-
-<div class="alarm" id="alarm" role="alertdialog" aria-labelledby="alarm-name" hidden>
-  <div class="alarm-waves"><i></i><i></i><i></i></div>
-  <p class="alarm-kicker">Dawai ka waqt · Time for your medicine</p>
-  <h2 class="alarm-name" id="alarm-name">Panadol</h2>
-  <p class="alarm-time" id="alarm-time">10:00 PM</p>
-  <p class="alarm-say" id="alarm-say" dir="auto"></p>
-  <div class="alarm-actions">
-    <button class="btn big taken" id="a-taken"><svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>Le li · Taken</button>
-    <button class="btn big" id="a-snooze">Snooze 10 min</button>
-  </div>
-  <button class="alarm-mic" id="a-mic"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>Or just say it</button>
-</div>
-
-<div class="toast" id="toast" role="status" hidden></div>
-
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<div id="root"></div>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js" defer></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

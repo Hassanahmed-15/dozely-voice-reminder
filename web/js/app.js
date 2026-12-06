@@ -1,43 +1,95 @@
+import { Store, dayKey, cacheGet, cacheSet } from "./store.js";
+import { Auth } from "./auth.js";
+import { $, $$, esc, icon, toast, fmt12, fmtHM, pad, isUrdu } from "./ui.js";
 import { Orb } from "./orb.js";
-import { Store, pad, fmt12, dayKey, cacheGet, cacheSet } from "./store.js";
 import { Mic } from "./mic.js";
 import { DozelyEar } from "./ear.js";
-import { IntentModel, LocalBrain, TOOL_DECLARATIONS, makeTools, systemInstruction, detectLang } from "./brain.js";
+import { IntentModel, LocalBrain, TOOL_DECLARATIONS, makeTools, systemInstruction } from "./brain.js";
 import { Ringer, alarmLines } from "./alarm.js";
 import { to24 } from "./textparse.js";
-import { encodeWav } from "./audio.js";
+import * as V from "./views.js";
 
-const $ = (id) => document.getElementById(id);
 const store = new Store();
-const orb = new Orb($("orb"), $("orb-hit"));
+const auth = new Auth(store);
 const ringer = new Ringer();
-const ear = new DozelyEar();
-const intents = new IntentModel();
-let local = null, live = null, liveMod = null, ai = { on: false, model: "" };
-let busy = false, recorder = null, active = null, liveMode = false;
-const STATE_TEXT = { idle: "Tap the orb or the mic to talk", listening: "Listening", thinking: "Thinking", speaking: "Speaking", alarm: "Medicine time" };
+const root = $("#root");
+const app = {
+  store, auth, ringer, ear: new DozelyEar(), intents: new IntentModel(),
+  ai: { on: false }, local: null, live: null, liveMod: null, orbs: {}, view: null, active: null,
+};
+window.dozely = app; // handy for testing in the console
 
-// ---------- small ui helpers ----------
+// ---------------------------------------------------------------- routing
+const APP_ROUTES = { home: V.home, meds: V.meds, scan: V.scan, health: V.health, settings: V.settings };
+function route() {
+  const r = location.hash.replace(/^#\/?/, "").split("?")[0];
+  const signed = auth.user || auth.guest;
+  if (r && !APP_ROUTES[r] && r !== "signin" && r !== "signup") {
+    const target = document.getElementById(r);
+    if (target) { target.scrollIntoView({ behavior: "smooth" }); return; }
+  }
+  if (!r) { if (signed) return (location.hash = "#/home"); return render(V.landing(app)); }
+  if (r === "signin" || r === "signup") { if (auth.user) return (location.hash = "#/home"); return render(V.authView(app, r)); }
+  if (!APP_ROUTES[r]) return (location.hash = signed ? "#/home" : "#/");
+  if (!signed) return (location.hash = "#/");
+  const view = APP_ROUTES[r](app);
+  root.innerHTML = V.shell(app, r, view.html);
+  app.view = view;
+  view.mount($("#view"));
+  $$("[data-logout]").forEach((b) => (b.onclick = logout));
+  window.scrollTo(0, 0);
+}
+function render(view) {
+  app.view = view;
+  root.innerHTML = view.html;
+  view.mount(root);
+  window.scrollTo(0, 0);
+}
+addEventListener("hashchange", route);
+// Tapping the tab of the page you are already on starts that page fresh (e.g. a new scan).
+document.addEventListener("click", (e) => {
+  const a = e.target.closest('a[href^="#/"]');
+  if (a && a.getAttribute("href") === location.hash && !e.defaultPrevented) { e.preventDefault(); route(); }
+});
+store.on(() => {
+  const el = $("#view");
+  if (el && app.view?.update) app.view.update(el);
+  const low = store.lowStock().length, a = $('.nav a[href="#/meds"]');
+  if (a) { a.querySelector(".count")?.remove(); if (low) a.insertAdjacentHTML("beforeend", `<span class="count">${low}</span>`); }
+});
+async function logout() {
+  closeLive();
+  await auth.logout();
+  app.ai.on = false;
+  location.hash = "#/";
+}
+app.onSignedIn = async () => { await checkAi(); refreshLocalNames(); };
+
+// ---------------------------------------------------------------- theme, wake lock
+app.applyTheme = () => {
+  const t = store.settings.theme;
+  if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+};
+let wakeLock = null;
+app.toggleWake = async () => {
+  try {
+    if (wakeLock) { await wakeLock.release(); wakeLock = null; return toast("Screen can sleep again."); }
+    wakeLock = await navigator.wakeLock.request("screen");
+    toast("Screen will stay on while Dozely is open.");
+  } catch { toast("This browser cannot keep the screen on."); }
+};
+
+// ---------------------------------------------------------------- assistant
+const STATES = { idle: "Ready", listening: "Listening", thinking: "Thinking", speaking: "Speaking", alarm: "Medicine time" };
 function setState(s) {
-  orb.setState(s);
-  const el = $("state");
-  el.textContent = liveMode && s !== "alarm" ? `Live · ${STATE_TEXT[s] === STATE_TEXT.idle ? "Listening" : STATE_TEXT[s]}` : STATE_TEXT[s] || s;
-  el.classList.toggle("live", s !== "idle");
+  Object.values(app.orbs).forEach((o) => o.setState(s));
+  const el = $("#assist-state"), lv = $("#live-state");
+  if (el) el.textContent = STATES[s] || s;
+  if (lv) lv.textContent = s === "idle" ? "Listening" : STATES[s] || s;
 }
-function toast(msg, ms = 3500) {
-  const t = $("toast");
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), ms);
-}
-const isUrduScript = (s) => /[؀-ۿ]/.test(s);
-function showUser(text) { $("cap-user").textContent = text; $("suggest").hidden = true; }
-function showBot(text) {
-  const el = $("cap-bot");
-  el.textContent = text;
-  el.classList.toggle("urdu", isUrduScript(text));
-}
+const setLevel = (v) => Object.values(app.orbs).forEach((o) => o.setLevel(v));
+function showUser(t) { for (const id of ["cap-you", "live-you"]) { const e = $(`#${id}`); if (e) e.textContent = t; } }
+function showBot(t) { for (const id of ["cap-bot", "live-bot"]) { const e = $(`#${id}`); if (e) { e.textContent = t; e.classList.toggle("urdu", isUrdu(t)); } } }
 let botBuf = "", botDone = true, userBuf = "", userFresh = true;
 function streamBot(chunk) {
   if (chunk === null) { botDone = true; return; }
@@ -45,438 +97,316 @@ function streamBot(chunk) {
   botBuf += chunk;
   showBot(botBuf.trim());
 }
-
 function speakLocal(text, lang) {
-  if (!("speechSynthesis" in window)) return;
-  const want = lang === "ur" ? ["ur"] : lang === "en" ? ["en"] : [];
-  const v = speechSynthesis.getVoices().find((x) => want.some((w) => x.lang.toLowerCase().startsWith(w)));
-  if (!v) return; // Roman Urdu read by an English voice sounds wrong, so stay silent instead.
+  if (!("speechSynthesis" in window) || lang === "ru") return;
+  const v = speechSynthesis.getVoices().find((x) => x.lang.toLowerCase().startsWith(lang === "ur" ? "ur" : "en"));
+  if (!v) return;
   const u = new SpeechSynthesisUtterance(text);
-  u.voice = v; u.lang = v.lang; u.rate = 1;
-  u.onstart = () => setState("speaking");
-  u.onend = () => setState("idle");
-  speechSynthesis.cancel();
-  speechSynthesis.speak(u);
+  u.voice = v; u.lang = v.lang;
+  u.onstart = () => setState("speaking"); u.onend = () => setState("idle");
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
 }
 
-// ---------- doses: taken / snooze ----------
-function takeDose(name) {
-  const today = store.today();
-  let d = null;
-  if (active && (!name || active.tablet.toLowerCase().includes(name.toLowerCase()))) d = active;
-  else {
-    const n = (name || "").toLowerCase();
-    const pool = today.filter((x) => x.state !== "taken" && x.state !== "tomorrow" && (!n || x.tablet.toLowerCase().includes(n) || n.includes(x.tablet.toLowerCase())));
-    const mins = new Date().getHours() * 60 + new Date().getMinutes();
-    d = pool.filter((x) => x.h * 60 + x.m <= mins).pop() || pool[0] || null;
-  }
-  if (!d) return null;
-  store.setStatus(d.id, { state: "taken", at: Date.now() });
-  if (active && active.id === d.id) closeAlarm();
-  return d;
-}
-function snooze(minutes = 10) {
-  const today = store.today();
-  const mins = new Date().getHours() * 60 + new Date().getMinutes();
-  const d = active || today.filter((x) => (x.state === "due" || x.state === "missed") && x.h * 60 + x.m <= mins).pop();
-  if (!d) return null;
-  store.setStatus(d.id, { state: "snoozed", until: Date.now() + minutes * 60000 });
-  if (active) closeAlarm();
-  return d;
-}
-const hooks = { takeDose, snooze, onAdded: (r) => prepareAlarmVoice(r) };
-const tools = makeTools(store, hooks);
+app.mountAssistant = (el) => {
+  app.orbs.home = new Orb($("#home-orb", el));
+  $("#ask", el).onsubmit = (e) => {
+    e.preventDefault();
+    const t = $("#ask-in", el).value.trim();
+    if (!t) return;
+    $("#ask-in", el).value = "";
+    showUser(t); think(t);
+  };
+  $$("[data-say]", el).forEach((b) => (b.onclick = () => { showUser(b.dataset.say); think(b.dataset.say); }));
+  $("#mic", el).onclick = () => micToggle();
+  $("#orb-btn", el).onclick = () => (app.live?.player.sources.size ? app.live.interrupt() : micToggle());
+  $("#live-btn", el).onclick = () => openLive();
+  setState("idle");
+};
 
-// ---------- the brain ----------
 async function think(text, voice = null) {
-  if (ai.on && live) {
+  if (app.ai.on && app.live) {
     try {
+      const a = app.active;
       const msg = voice
-        ? `[Dozely model voice] Rough phonetic reading: "${voice.heard}". Detector guesses (they can be wrong; if they disagree with the sounds, trust the sounds): medicine ${voice.tablet_found ? voice.tablet : `unsure, closest ${voice.tablet}`}; time ${voice.time_found ? `${voice.hour}:${pad(voice.minute)}, part of day ${voice.period}` : "none found"}.${active ? ` (An alarm is ringing now for ${active.tablet}.)` : ""}`
-        : active ? `${text}\n(An alarm is ringing now for ${active.tablet}.)` : text;
-      await live.sendText(msg);
+        ? `[Dozely model voice] Rough phonetic reading: "${voice.heard}". Detector guesses (can be wrong; trust the sounds if they disagree): medicine ${voice.tablet_found ? voice.tablet : `unsure, closest ${voice.tablet}`}; time ${voice.time_found ? `${voice.hour}:${pad(voice.minute)}, part of day ${voice.period}` : "none found"}.${a ? ` (An alarm is ringing for ${a.med.name}.)` : ""}`
+        : a ? `${text}\n(An alarm is ringing now for ${a.med.name}.)` : text;
+      await app.live.sendText(msg);
       return;
     } catch (e) {
       console.warn(e);
-      toast("Gemini is not reachable, using the on-device brain.");
+      toast(e.status === 401 ? "Please sign in again to use Gemini." : "Gemini is not reachable, using the on-device brain.");
     }
   }
+  if (!app.local) return toast("Still loading, one moment…");
   setState("thinking");
-  const res = local.handle(text, voice);
+  const res = app.local.handle(text, voice);
   setTimeout(() => {
     showBot(res.reply);
-    if (res.confirm) showConfirm(res.confirm, voice);
     setState("idle");
-    speakLocal(res.reply, res.lang === "ru" ? null : res.lang);
-  }, 250);
+    if (res.confirm) {
+      const t = res.confirm.time;
+      const h24 = t ? to24(t.hour, t.period) : null;
+      const times = t ? [`${pad(h24 ?? t.hour % 12)}:${pad(t.minute)}`] : [];
+      V.medEditor(app, null, { name: res.confirm.name, times, ambiguous: t && h24 == null, source: voice ? "voice" : "text" });
+    }
+    speakLocal(res.reply, res.lang);
+  }, 200);
 }
+app.think = think;
 
-$("ask").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const text = $("text").value.trim();
-  if (!text) return;
-  $("text").value = "";
-  unlock();
-  showUser(text);
-  think(text);
-});
-document.querySelectorAll("#suggest button").forEach((b) => b.addEventListener("click", () => { unlock(); showUser(b.textContent); think(b.textContent); }));
-
-// ---------- microphone ----------
+let recorder = null, busy = false;
 async function micToggle(fromAlarm = false) {
   unlock();
-  if (store.settings.ear === "gemini" && ai.on && !fromAlarm) {
-    if (live.listening) { await live.stopListening(); $("mic").classList.remove("rec"); return; }
-    try { await live.startListening(); $("mic").classList.add("rec"); } catch (e) { toast("Microphone or Gemini not available: " + e.message); }
-    return;
-  }
+  if (store.settings.ear === "gemini" && app.ai.on && !fromAlarm) return openLive();
   if (recorder) return finishRecording();
   if (busy) return;
+  if (!app.ear.session) return toast("The speech model is still loading…");
   try {
-    recorder = new Mic({ onLevel: (v) => orb.setLevel(v) });
+    recorder = new Mic({ onLevel: setLevel });
     await recorder.start();
-    (fromAlarm ? $("a-mic") : $("mic")).classList.add("rec");
-    if (!fromAlarm) setState("listening");
     recorder.fromAlarm = fromAlarm;
+    $(fromAlarm ? "#a-mic" : "#mic")?.classList.add("rec");
+    if (!fromAlarm) setState("listening");
     recorder.limit = setTimeout(finishRecording, 9000);
-  } catch (e) {
-    recorder = null;
-    toast("Microphone not available: " + e.message);
-  }
+  } catch (e) { recorder = null; toast("Microphone not available: " + e.message); }
 }
-
 async function finishRecording() {
   const rec = recorder;
   if (!rec) return;
   recorder = null;
   clearTimeout(rec.limit);
-  $("mic").classList.remove("rec"); $("a-mic").classList.remove("rec");
+  $("#mic")?.classList.remove("rec"); $("#a-mic")?.classList.remove("rec");
   const wav = await rec.stop();
-  if (wav.length < 16000 * 0.4) { setState(active ? "alarm" : "idle"); return toast("That was too short. Tap, speak, then tap again."); }
-  busy = true;
-  $("mic").classList.add("busy");
+  if (wav.length < 16000 * 0.4) { setState(app.active ? "alarm" : "idle"); return toast("Too short. Tap, speak, then tap again."); }
+  busy = true; $("#mic")?.classList.add("busy");
   if (!rec.fromAlarm) setState("thinking");
   try {
-    const u = await ear.understand(wav);
-    u.wav = wav;
+    const u = await app.ear.understand(wav);
     showUser(`🎙 ${u.heard || "(nothing clear)"}`);
-    if (rec.fromAlarm && !ai.on) {
-      const { intent } = intents.predict(u.heard);
+    if (rec.fromAlarm && !app.ai.on) {
+      const { intent } = app.intents.predict(u.heard);
       if (intent === "snooze") snooze(10); else if (intent === "mark_taken") takeDose(); else toast("Didn't catch that. Tap Taken or Snooze.");
-    } else {
-      await think(null, u);
-    }
-    lastVoice = u;
-  } catch (e) {
-    toast("Could not understand the audio: " + e.message);
-    setState("idle");
-  } finally {
-    busy = false;
-    $("mic").classList.remove("busy");
-  }
+    } else await think(null, u);
+  } catch (e) { toast("Could not understand the audio: " + e.message); setState("idle"); }
+  finally { busy = false; $("#mic")?.classList.remove("busy"); }
 }
-let lastVoice = null;
-$("mic").addEventListener("click", () => micToggle());
-$("orb-hit").addEventListener("click", () => micToggle());
-$("a-mic").addEventListener("click", () => micToggle(true));
 
-$("live").addEventListener("click", async () => {
-  unlock();
-  if (!ai.on) return toast("Live needs the Gemini brain. Ask the site owner to add a Gemini API key.");
-  if (liveMode) {
-    liveMode = false;
-    $("live").setAttribute("aria-pressed", "false");
-    await live.stopListening();
-    live.close();
-    setState("idle");
-    return;
-  }
+// ---------------------------------------------------------------- Gemini Live
+const tools = makeTools(store, { takeDose: (n) => takeDose(n), snooze: (m) => snooze(m), onAdded: (m) => app.onMedAdded(m) });
+async function checkAi() {
   try {
-    liveMode = true;
-    $("live").setAttribute("aria-pressed", "true");
-    await live.startListening();
-    toast("Live conversation on. Just talk, Dozely answers. Tap Live again to stop.");
-  } catch (e) {
-    liveMode = false;
-    $("live").setAttribute("aria-pressed", "false");
-    toast("Could not start Live: " + e.message);
-    setState("idle");
-  }
-});
-
-// ---------- confirm card (used by the on-device brain) ----------
-function showConfirm({ tablet, time }, voice) {
-  $("confirm").hidden = false;
-  $("c-tablet").value = tablet || "";
-  $("ampm").hidden = true;
-  $("c-time").value = "";
-  if (time) {
-    const h24 = to24(time.hour, time.period);
-    if (h24 == null) { $("c-time").value = `${pad(time.hour % 12)}:${pad(time.minute)}`; $("ampm").hidden = false; }
-    else $("c-time").value = `${pad(h24)}:${pad(time.minute)}`;
-  }
-  const dl = $("c-download");
-  if (voice?.wav) { dl.href = URL.createObjectURL(encodeWav(voice.wav, 16000)); dl.download = `dozely_${Date.now()}.wav`; dl.hidden = false; } else dl.hidden = true;
-  $("c-heard").textContent = voice ? `Sounds: “${voice.heard}”. Best tablet ${voice.tablet} (fit ${voice.tablet_fit.toFixed(2)}), best time ${voice.time_phrase} (fit ${voice.time_fit.toFixed(2)}). Fits near 0 are clean matches.` : "";
-  $("c-heard").parentElement.hidden = !voice;
+    const h = await (await fetch("api/health", { cache: "no-store" })).json();
+    app.ai.on = !!(h.ai && auth.user);
+    if (app.ai.on && !app.live) {
+      app.liveMod = await import("./live.js");
+      app.live = new app.liveMod.LiveBrain({
+        instruction: () => systemInstruction(store),
+        tools: TOOL_DECLARATIONS,
+        getVoice: () => store.settings.voice,
+        getVocabulary: () => [...new Set([...store.meds.map((m) => m.name), ...(app.ear.assets ? app.ear.tabletNames.map((t) => t.latin) : [])])],
+        onTool: async (name, args) => (tools[name] ? tools[name](args) : { ok: false, error: "unknown tool" }),
+        onUserText: (t) => { if (userFresh) { userBuf = ""; userFresh = false; } userBuf += t; showUser(userBuf.trim()); },
+        onBotText: (t) => { if (t === null) userFresh = true; streamBot(t); },
+        onState: (s) => setState(app.active ? "alarm" : s),
+        onLevel: setLevel,
+        onClose: (reason, wasListening) => {
+          if (liveOpen && wasListening) {
+            // Google ends sessions every ~10 minutes. Reconnect quietly while Live is open.
+            const now = Date.now();
+            reconnects = reconnects.filter((t) => now - t < 60000);
+            if (reconnects.length < 3) { reconnects.push(now); setTimeout(() => liveOpen && app.live.startListening().catch(() => closeLive("Live stopped: connection lost.")), 400); return; }
+            closeLive("Live stopped" + (reason ? `: ${reason}` : "."));
+          }
+          $("#mic")?.classList.remove("rec");
+          setState(app.active ? "alarm" : "idle");
+        },
+      });
+    }
+  } catch { app.ai.on = false; }
+  return app.ai.on;
 }
-document.querySelectorAll("#ampm button").forEach((b) => b.addEventListener("click", () => {
-  const [h, m] = $("c-time").value.split(":").map(Number);
-  $("c-time").value = `${pad(b.dataset.ap === "pm" ? (h % 12) + 12 : h % 12)}:${pad(m)}`;
-  $("ampm").hidden = true;
-}));
-$("c-cancel").addEventListener("click", () => ($("confirm").hidden = true));
-$("c-save").addEventListener("click", () => {
-  const tablet = $("c-tablet").value.trim(), time = $("c-time").value;
-  if (!tablet) return toast("Please type the medicine name.");
-  if (!time) return toast("Please set the time.");
-  if (!$("ampm").hidden) return toast("Please choose AM or PM.");
-  const [h, m] = time.split(":").map(Number);
-  const r = store.add({ tablet, h, m });
-  prepareAlarmVoice(r);
-  $("confirm").hidden = true;
-  showBot(`Saved. I'll remind you to take ${r.tablet} at ${fmt12(h, m)} every day.`);
-});
 
-// ---------- today panel ----------
-const STATE_LABEL = { upcoming: "Upcoming", taken: "Taken", missed: "Missed", snoozed: "Snoozed", tomorrow: "Starts tomorrow", due: "Due now" };
-function renderToday() {
-  const now = new Date();
-  const doses = store.today(now);
-  const counted = doses.filter((d) => d.state !== "tomorrow");
-  const taken = counted.filter((d) => d.state === "taken").length;
-  $("ring-num").textContent = `${taken}/${counted.length}`;
-  $("ring-fg").style.strokeDashoffset = 314.16 * (1 - (counted.length ? taken / counted.length : 0));
-  const next = store.next(now);
-  $("next-name").textContent = next ? next.tablet : "—";
-  $("next-in").textContent = next ? `${fmt12(next.h, next.m)} · in ${next.inMin >= 60 ? `${Math.floor(next.inMin / 60)}h ${next.inMin % 60}m` : `${next.inMin} min`}` : "";
-  $("today-mini").textContent = counted.length ? `${taken} of ${counted.length} taken${next ? ` · next ${next.tablet} ${fmt12(next.h, next.m)}` : ""}` : "No doses yet";
-  $("empty").hidden = store.reminders.length > 0;
-  $("timeline").innerHTML = doses.map((d) => {
-    const nextUp = next && !next.tomorrow && next.id === d.id;
-    const sub = d.state === "taken" ? `Taken at ${new Date(d.takenAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
-      : d.state === "snoozed" ? `Snoozed until ${new Date(d.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : STATE_LABEL[d.state];
-    return `<li class="${d.state}${nextUp ? " next-up" : ""}"><span class="t">${fmt12(d.h, d.m)}</span><span class="dot"></span>
-      <span class="name" dir="auto">${esc(d.tablet)}<span class="sub">${sub}${d.repeat === "once" ? " · once" : ""}</span></span>
-      <button class="del" data-id="${d.id}" aria-label="Delete ${esc(d.tablet)}">✕</button></li>`;
-  }).join("");
-  $("timeline").querySelectorAll(".del").forEach((b) => b.addEventListener("click", () => store.remove(b.dataset.id)));
-  const known = ear.assets ? ear.tabletNames.map((t) => t.latin) : [];
-  $("tablet-list").innerHTML = [...new Set([...known, ...store.reminders.map((r) => r.tablet)])].map((n) => `<option value="${esc(n)}">`).join("");
+let liveOpen = false, reconnects = [];
+async function openLive() {
+  unlock();
+  if (!auth.user) { toast("Sign in to talk hands-free with Gemini Live."); location.hash = "#/signin"; return; }
+  if (!app.ai.on || !app.live) return toast("Gemini is not available right now.");
+  if (liveOpen) return;
+  liveOpen = true;
+  app.live.player.prime(); // inside the tap, so phones allow sound
+  const ov = document.createElement("div");
+  ov.className = "live"; ov.id = "live";
+  ov.innerHTML = `<div class="live-top"><span class="logo"><span class="logo-mark"><span></span></span>dozely</span><span class="badge">Gemini Live · اردو · English</span></div>
+    <canvas id="live-orb"></canvas><div class="live-state" id="live-state">Connecting</div>
+    <p class="live-you" id="live-you"></p><p class="live-bot" id="live-bot">Bolein… Speak naturally. I'm listening.</p>
+    <div class="live-actions"><button class="btn lg end" id="live-end">${icon("x")} End</button></div>
+    <div class="live-hint">Tap the orb to interrupt. Use headphones for the best experience.</div>`;
+  document.body.append(ov);
+  app.orbs.live = new Orb($("#live-orb", ov));
+  $("#live-orb", ov).onclick = () => app.live.interrupt();
+  $("#live-end", ov).onclick = () => closeLive();
+  try { await app.live.startListening(); }
+  catch (e) { closeLive("Could not start Live: " + e.message); }
 }
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-store.on(renderToday);
-$("today-handle").addEventListener("click", () => {
-  const open = $("today").classList.toggle("open");
-  $("today-handle").setAttribute("aria-expanded", String(open));
-});
+async function closeLive(msg) {
+  if (!liveOpen) return;
+  liveOpen = false;
+  try { await app.live?.stopListening(); } catch {}
+  app.live?.close();
+  delete app.orbs.live;
+  $("#live")?.remove();
+  setState(app.active ? "alarm" : "idle");
+  if (msg) toast(msg);
+}
 
-// ---------- alarms ----------
-const voiceKey = (text) => `${store.settings.voice}|${text}`;
-async function prepareAlarmVoice(r) {
-  if (!ai.on || !liveMod) return;
-  for (const line of alarmLines(r.tablet, store.settings.name, store.settings.alarmLang)) {
+// ---------------------------------------------------------------- doses & stock
+app.takeKey = (key) => {
+  const r = store.take(key);
+  if (app.active && app.active.key === key) closeAlarm();
+  app.afterTake(r);
+  return r;
+};
+app.afterTake = (r) => {
+  if (!r) return;
+  if (r.stock === 0) notify(`Out of ${r.med.name}`, `You've used the last ${r.med.unit}. Buy more today.`);
+  else if (r.last) notify(`Last dose of ${r.med.name}`, `Only ${r.stock} ${r.med.unit} left. Buy more today.`);
+  else if (r.low) toast(`${r.med.name}: ${r.stock} left. Refill soon.`);
+  else toast(`${r.med.name} marked as taken.`);
+};
+function takeDose(name) {
+  const n = (name || "").toLowerCase();
+  if (app.active && (!n || app.active.med.name.toLowerCase().includes(n))) return app.takeKey(app.active.key);
+  const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
+  const pool = store.doses().filter((d) => d.state !== "taken" && d.state !== "later" && (!n || d.med.name.toLowerCase().includes(n) || n.includes(d.med.name.toLowerCase())));
+  const d = pool.filter((x) => x.h * 60 + x.m <= mins).pop() || pool[0];
+  if (d) return app.takeKey(d.key);
+  const prn = n && store.meds.find((m) => m.asNeeded && (m.name.toLowerCase().includes(n) || n.includes(m.name.toLowerCase())));
+  if (prn) { const r = store.takeAsNeeded(prn.id); app.afterTake(r); return r; }
+  return null;
+}
+function snooze(minutes = 10) {
+  const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
+  const d = app.active || store.doses().filter((x) => (x.state === "due" || x.state === "missed") && x.h * 60 + x.m <= mins).pop();
+  if (!d) return null;
+  store.setStatus(d.key, { state: "snoozed", until: Date.now() + minutes * 60000 });
+  if (app.active) closeAlarm();
+  return d;
+}
+function notify(title, body) {
+  toast(`${title}. ${body}`, 6000);
+  if ("Notification" in window && Notification.permission === "granted") { try { new Notification(title, { body, icon: "icon.svg" }); } catch {} }
+}
+function refillCheck() {
+  const key = `dozely.refill.${dayKey()}`;
+  try { if (localStorage.getItem(key)) return; } catch {}
+  const low = store.lowStock();
+  if (!low.length) return;
+  notify("Time to refill", low.map((x) => `${x.med.name} (${x.out ? "out" : `${x.stock} left`})`).join(", "));
+  try { localStorage.setItem(key, "1"); } catch {}
+}
+
+// ---------------------------------------------------------------- alarm voice + alarm
+const voiceKey = (t) => `${store.settings.voice}|${t}`;
+app.onMedAdded = (m) => { refreshLocalNames(); prepareAlarmVoice(m); return m; };
+async function prepareAlarmVoice(m) {
+  if (!app.ai.on || !app.liveMod || m.asNeeded) return;
+  for (const line of alarmLines(m.name, store.settings.name, store.settings.alarmLang)) {
     if (await cacheGet(voiceKey(line.text))) continue;
-    try {
-      const pcm = await liveMod.speakExactly(line.text, { voice: store.settings.voice, accessCode: store.settings.accessCode });
-      await cacheSet(voiceKey(line.text), pcm.buffer);
-    } catch (e) { console.warn("alarm voice", e); }
+    try { await cacheSet(voiceKey(line.text), (await app.liveMod.speakExactly(line.text, { voice: store.settings.voice })).buffer); }
+    catch (e) { console.warn("alarm voice", e.message); }
   }
 }
 
 async function fireAlarm(d, test = false) {
-  if (active) return;
-  active = { ...d, test };
-  $("alarm-name").textContent = d.tablet;
-  $("alarm-time").textContent = fmt12(d.h, d.m);
-  const lines = alarmLines(d.tablet, store.settings.name, store.settings.alarmLang);
-  $("alarm-say").textContent = lines[0].text;
-  $("alarm-say").classList.toggle("urdu", lines[0].lang === "ur");
-  $("alarm").hidden = false;
+  if (app.active) return;
+  const m = d.med, st = store.stockInfo(m);
+  const last = st.known && st.stock > 0 && st.stock <= m.doseQty, out = st.known && st.stock <= 0;
+  app.active = { ...d, test };
+  const lines = alarmLines(m.name, store.settings.name, store.settings.alarmLang, { last });
+  const ov = document.createElement("div");
+  ov.className = "alarm"; ov.id = "alarm"; ov.setAttribute("role", "alertdialog");
+  ov.innerHTML = `<div class="alarm-waves"><i></i><i></i><i></i></div>
+    <p class="alarm-k">Dawai ka waqt · Time for your medicine</p><h2>${esc(m.name)}</h2>
+    <div class="dose-line">${fmtHM(d.time)} · ${m.doseQty} ${esc(m.unit)}${m.doseQty === 1 ? "" : "s"}${m.timing && m.timing !== "any" ? ` · ${esc(m.timing.replace("_", " "))}` : ""}</div>
+    <p class="say ${lines[0].lang === "ur" ? "ur" : ""}">${esc(lines[0].text)}</p>
+    ${last ? `<div class="last">${icon("cart")} Last dose left. Buy more today.</div>` : out ? `<div class="last">${icon("cart")} Out of stock. Buy more today.</div>` : ""}
+    <div class="alarm-actions"><button class="btn taken" id="a-taken">${icon("check")} Le li · Taken</button><button class="btn snz" id="a-snooze">Snooze 10 min</button></div>
+    <button class="alarm-mic" id="a-mic">${icon("mic")} Or just say it</button>`;
+  document.body.append(ov);
   setState("alarm");
-  document.title = `⏰ ${d.tablet} · Dozely`;
+  document.title = `⏰ ${m.name} · Dozely`;
+  $("#a-taken", ov).onclick = () => { if (test) { closeAlarm(); toast("Test alarm stopped."); } else app.takeKey(d.key); };
+  $("#a-snooze", ov).onclick = () => { if (test) closeAlarm(); else { snooze(10); toast(`I'll remind you about ${m.name} in 10 minutes.`); } };
+  $("#a-mic", ov).onclick = () => micToggle(true);
   const clips = [];
-  for (const l of lines) {
-    const buf = await cacheGet(voiceKey(l.text));
-    clips.push({ ...l, pcm: buf ? new Int16Array(buf) : null });
-  }
+  for (const l of lines) { const b = await cacheGet(voiceKey(l.text)); clips.push({ ...l, pcm: b ? new Int16Array(b) : null }); }
   ringer.start(clips);
-  if (!clips.some((c) => c.pcm) && ai.on) prepareAlarmVoice(d).then(async () => {
-    if (!active || active.id !== d.id) return;
-    const fresh = [];
-    for (const l of lines) { const b = await cacheGet(voiceKey(l.text)); fresh.push({ ...l, pcm: b ? new Int16Array(b) : null }); }
-    if (fresh.some((c) => c.pcm)) ringer.start(fresh);
-  });
-  if ("Notification" in window && Notification.permission === "granted") {
-    try { new Notification(`Time for ${d.tablet}`, { body: lines[0].text, tag: "dozely-" + d.id, requireInteraction: true, icon: "icon.svg" }); } catch {}
+  if (!clips.some((c) => c.pcm) && app.ai.on && app.liveMod) {
+    (async () => {
+      const fresh = [];
+      for (const l of lines) { try { fresh.push({ ...l, pcm: await app.liveMod.speakExactly(l.text, { voice: store.settings.voice }) }); } catch { fresh.push(l); } }
+      if (app.active?.key === d.key && fresh.some((c) => c.pcm)) ringer.start(fresh);
+    })();
   }
-  active.timeout = setTimeout(() => {
-    if (!active || active.id !== d.id) return;
-    if (!active.test) store.setStatus(d.id, { state: "missed" });
+  if ("Notification" in window && Notification.permission === "granted") {
+    try { new Notification(`Time for ${m.name}`, { body: lines[0].text, tag: d.key, requireInteraction: true, icon: "icon.svg" }); } catch {}
+  }
+  app.active.timer = setTimeout(() => {
+    if (app.active?.key !== d.key) return;
+    if (!test) store.setStatus(d.key, { state: "missed" });
     closeAlarm();
-    showBot(`You missed ${d.tablet}. Say "I took it" if you have taken it.`);
+    showBot(`You missed ${m.name}. Say "I took it" if you have taken it.`);
   }, 3 * 60 * 1000);
 }
 function closeAlarm() {
-  if (!active) return;
-  clearTimeout(active.timeout);
+  if (!app.active) return;
+  clearTimeout(app.active.timer);
   ringer.stop();
-  active = null;
-  $("alarm").hidden = true;
+  app.active = null;
+  $("#alarm")?.remove();
   document.title = "Dozely Medicine Assistant";
   setState("idle");
 }
-$("a-taken").addEventListener("click", () => {
-  if (!active) return;
-  const name = active.tablet;
-  if (active.test) closeAlarm(); else takeDose(name);
-  showBot(`Shabash! ${name} marked as taken.`);
-});
-$("a-snooze").addEventListener("click", () => {
-  if (!active) return;
-  const name = active.tablet;
-  if (active.test) closeAlarm(); else snooze(10);
-  showBot(`Okay, I'll remind you about ${name} again in 10 minutes.`);
-});
+app.fireAlarm = fireAlarm;
+app.testAlarm = () => {
+  unlock();
+  const m = store.meds.find((x) => !x.asNeeded) || { id: "demo", name: "Panadol", doseQty: 1, unit: "tablet", timing: "after_food", stock: null };
+  const now = new Date();
+  fireAlarm({ key: `${m.id}@test`, med: m, time: `${pad(now.getHours())}:${pad(now.getMinutes())}` }, true);
+};
 
 let lastMinute = "";
 setInterval(() => {
-  const now = new Date();
-  $("clock").textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const minute = `${dayKey(now)} ${now.getHours()}:${now.getMinutes()}`;
-  if (minute !== lastMinute) { lastMinute = minute; renderToday(); }
-  if (active) return;
-  for (const d of store.today(now)) {
-    const exact = d.h === now.getHours() && d.m === now.getMinutes() && !store.status(d.id);
-    const snoozeDue = d.state === "due";
+  const now = new Date(), minute = `${dayKey(now)} ${now.getHours()}:${now.getMinutes()}`;
+  if (minute !== lastMinute) { lastMinute = minute; const el = $("#view"); if (el && app.view?.update && !$(".sheet-bg")) app.view.update(el); if (now.getMinutes() === 0) refillCheck(); }
+  if (app.active || !(auth.user || auth.guest)) return;
+  for (const d of store.doses(now)) {
+    const exact = d.h === now.getHours() && d.m === now.getMinutes() && !store.status(d.key);
+    const snoozeDue = store.status(d.key)?.state === "snoozed" && d.state === "due";
     if (exact || snoozeDue) { fireAlarm(d); break; }
   }
 }, 1000);
 
-// ---------- settings ----------
-function openSettings() {
-  const s = store.settings;
-  $("s-name").value = s.name;
-  $("s-lang").value = s.lang;
-  $("s-voice").value = s.voice;
-  $("s-alarm").value = s.alarmLang;
-  $("s-code").value = s.accessCode;
-  document.querySelectorAll("#s-ear button").forEach((b) => b.classList.toggle("on", b.dataset.v === s.ear));
-  $("settings").hidden = false;
-}
-$("open-settings").addEventListener("click", openSettings);
-$("close-settings").addEventListener("click", () => ($("settings").hidden = true));
-$("settings").addEventListener("click", (e) => { if (e.target === $("settings")) $("settings").hidden = true; });
-const bindSetting = (id, key, after) => $(id).addEventListener("change", () => { store.settings[key] = $(id).value.trim(); store.saveSettings(); after?.(); });
-bindSetting("s-name", "name", greet);
-bindSetting("s-lang", "lang");
-bindSetting("s-voice", "voice");
-bindSetting("s-alarm", "alarmLang");
-bindSetting("s-code", "accessCode", checkAi);
-document.querySelectorAll("#s-ear button").forEach((b) => b.addEventListener("click", () => {
-  if (b.dataset.v === "gemini" && !ai.on) return toast("Gemini is not set up on this site yet.");
-  store.settings.ear = b.dataset.v;
-  store.saveSettings();
-  document.querySelectorAll("#s-ear button").forEach((x) => x.classList.toggle("on", x === b));
-  chips();
-}));
-$("s-test").addEventListener("click", () => {
-  unlock();
-  $("settings").hidden = true;
-  const d = store.today()[0] || { id: "test", tablet: "Panadol", h: new Date().getHours(), m: new Date().getMinutes() };
-  fireAlarm(d, true);
-});
-$("s-notify").addEventListener("click", async () => {
-  if (!("Notification" in window)) return toast("This browser has no notifications.");
-  const p = await Notification.requestPermission();
-  $("s-notify").textContent = p === "granted" ? "Notifications on" : "Notifications blocked";
-});
-let wakeLock = null;
-$("s-wake").addEventListener("click", async () => {
-  try {
-    if (wakeLock) { await wakeLock.release(); wakeLock = null; $("s-wake").textContent = "Keep screen on"; return; }
-    wakeLock = await navigator.wakeLock.request("screen");
-    $("s-wake").textContent = "Screen stays on";
-  } catch { toast("This browser cannot keep the screen on."); }
-});
-$("s-clear").addEventListener("click", () => {
-  if (!confirm("Delete all reminders?")) return;
-  [...store.reminders].forEach((r) => store.remove(r.id));
-  toast("All reminders deleted.");
-});
-
-function greet() {
-  const h = new Date().getHours();
-  const part = h < 12 ? "Subah bakhair" : h < 17 ? "Assalam-o-alaikum" : "Shaam bakhair";
-  $("greet").innerHTML = `${part}${store.settings.name ? `, <em>${esc(store.settings.name)}</em>` : ""}`;
-}
-
-function chips() {
-  const earChip = $("chip-ear"), brainChip = $("chip-brain");
-  const geminiEar = store.settings.ear === "gemini" && ai.on;
-  earChip.querySelector("em").textContent = geminiEar ? "Gemini" : ear.session ? "Dozely model" : "loading…";
-  earChip.className = "chip " + (geminiEar ? "ai" : ear.session ? "on" : "");
-  brainChip.querySelector("em").textContent = ai.on ? "Gemini Live" : local ? "On-device" : "starting…";
-  brainChip.className = "chip " + (ai.on ? "ai" : local ? "on" : "");
-  $("live").disabled = !ai.on;
-}
-
-// ---------- start ----------
+// ---------------------------------------------------------------- boot
 let unlocked = false;
-function unlock() {
-  if (unlocked) return;
-  unlocked = ringer.unlock();
-  if (unlocked) $("unlock").hidden = true;
-}
+function unlock() { if (!unlocked) unlocked = ringer.unlock(); }
 addEventListener("pointerdown", unlock, { capture: true });
 
-async function checkAi() {
-  try {
-    const h = await (await fetch("api/health", { cache: "no-store" })).json();
-    $("s-code-wrap").hidden = !h.accessCode;
-    if (!h.ai) throw new Error("not configured");
-    if (!liveMod) liveMod = await import("./live.js");
-    live = live || new liveMod.LiveBrain({
-      getAccessCode: () => store.settings.accessCode,
-      getVoice: () => store.settings.voice,
-      getVocabulary: () => [...new Set([...store.reminders.map((r) => r.tablet), ...(ear.assets ? ear.tabletNames.map((t) => t.latin) : [])])],
-      instruction: () => systemInstruction(store),
-      tools: TOOL_DECLARATIONS,
-      onTool: async (name, args) => (tools[name] ? tools[name](args) : { ok: false, error: "unknown tool" }),
-      onUserText: (t) => { if (userFresh) { userBuf = ""; userFresh = false; } userBuf += t; showUser(userBuf.trim()); },
-      onBotText: (t) => { if (t === null) userFresh = true; streamBot(t); },
-      onState: (s) => setState(active ? "alarm" : s),
-      onLevel: (v) => orb.setLevel(v),
-      onClose: (reason) => {
-        if (liveMode) { liveMode = false; $("live").setAttribute("aria-pressed", "false"); toast("Live conversation ended" + (reason ? `: ${reason}` : "")); }
-        $("mic").classList.remove("rec");
-        setState(active ? "alarm" : "idle");
-      },
-    });
-    ai = { on: true, model: h.model };
-  } catch {
-    ai = { on: false };
-  }
-  chips();
+function refreshLocalNames() {
+  if (!app.intents.j) return;
+  app.local = new LocalBrain(store, app.intents, app.ear.tabletNames, { takeDose, snooze, onAdded: app.onMedAdded });
 }
 
 (async function boot() {
-  greet();
-  renderToday();
-  setState("idle");
-  chips();
-  checkAi();
+  app.applyTheme();
+  await auth.check().catch(() => {});
+  route();
+  checkAi().then(() => { if (app.view?.update && $("#view")) route(); });
   try {
-    await ear.load();
-    await intents.load(ear.tabletNames);
-    local = new LocalBrain(store, intents, [...ear.tabletNames, ...store.reminders.map((r) => ({ latin: r.tablet, urdu: "" }))], hooks);
-  } catch (e) {
-    toast("The Dozely speech model could not load: " + e.message, 6000);
-  }
-  renderToday();
-  chips();
+    await app.ear.load();
+    await app.intents.load(app.ear.tabletNames);
+    refreshLocalNames();
+  } catch (e) { console.warn("model load", e); }
+  setTimeout(refillCheck, 4000);
   if ("speechSynthesis" in window) speechSynthesis.getVoices();
 })();
-
-// Test hook: lets automated checks fire an alarm or read the state.
-window.dozely = { store, fireAlarm, think, get ai() { return ai; } };

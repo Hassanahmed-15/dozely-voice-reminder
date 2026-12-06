@@ -24,3 +24,6 @@ web/.vercel/
 src/compare_whisper.py
 logs/speedtest.jsonl
 web/node_modules/
+
+.env*
+web/.env*

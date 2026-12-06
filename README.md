@@ -9,39 +9,33 @@ The speech model is **trained from scratch**, with no Whisper or other pretraine
 - **Train it on a free GPU:** [Open the notebook in Colab](https://colab.research.google.com/github/Hassanahmed-15/dozely-voice-reminder/blob/main/colab/train_voice_model.ipynb)
 - **Team report (plain-language explanation):** [docs/Dozely_Project_Report.pdf](docs/Dozely_Project_Report.pdf)
 
-## The voice assistant (website)
+## The app (website)
 
-```
- voice ──► Ear ──────────────► Brain ───────────────► Voice + actions
-           Dozely model          Gemini 4 Live          spoken reply, captions
-           (ours, in browser)    (or on-device:         reminders added / deleted /
-           or Gemini Live         our intent model       snoozed / marked taken,
-                                  + parser, offline)     alarm that speaks
- typing ───────────────────────►
-```
+Live at **https://dozely-voice.vercel.app**: a landing page, accounts, and an app with Home, Medicines, Scan, Health and Settings.
 
-- **Ear:** our speech model runs in the browser. Its rough phonetic reading plus the tablet/time detector go to the brain.
-  In Settings you can switch the ear to Gemini, which is more accurate but uses Google's pretrained recognizer.
-- **Brain:** Gemini 4 Live through the Live API, with tools for every reminder action. Without a key, or offline, our own
-  intent model (`src/train_intent.py`, 92% on 50 fresh sentences) and the time parser take over.
-- **Live:** hands-free conversation, talk and interrupt naturally (Gemini Live).
-- **Alarm:** full-screen, chime plus a spoken reminder in Urdu and English on a loop, until Taken or Snooze. The voice is
-  recorded ahead of time with Gemini and cached, so it still speaks offline.
+| Feature | How it works |
+|---|---|
+| Voice assistant | Our speech model (in the browser) or Gemini listens; Gemini 4 Live understands, answers out loud and changes your data through tools. Without an account, our own intent model and parsers run on the device. |
+| Live mode | Hands-free conversation with Gemini Live. The mic is muted while Dozely speaks (so it never hears itself), the session reconnects automatically, tap the orb to interrupt. |
+| Speaking alarm | Full-screen alarm, chime plus a voice in Urdu and English, until Taken or Snooze. Warns when it is the last dose. |
+| Prescription scan | Photo → every medicine with dose, times (understands 1+0+1, BD, TDS, SOS), course length, simple Urdu and English explanation, and a double-check for duplicate ingredients, unsafe totals and unreadable lines. |
+| Medicine box photo | Photo of a box or strip → name, strength, pack size (becomes stock), expiry, directions. |
+| Pill inventory | Stock goes down with each dose; refill warnings a few days ahead and a "last dose left" alert. |
+| BP and sugar log | Type, say ("BP 130 over 85", "sugar 140 fasting") or use the form; charts and plain-language ranges. |
+| Accounts and sync | Email and password (salted scrypt hashes), signed session cookie, data in a private Vercel Blob store, merged item by item across devices. |
 
-### Turn on the Gemini brain
-
-The page works without it (on-device brain). To enable Gemini, add an API key from Google AI Studio to the Vercel project,
-then redeploy:
+### Server setup (Vercel environment variables)
 
 ```bash
 cd web
-vercel env add GEMINI_API_KEY production      # paste the key when asked
-vercel env add ACCESS_CODE production         # optional: visitors must enter this code in Settings
+vercel env add GEMINI_API_KEY production         # Google AI Studio key
+vercel env add AUTH_SECRET production            # any long random string
+vercel blob create-store dozely-data --access private   # adds BLOB_READ_WRITE_TOKEN
 vercel deploy --prod
 ```
 
-`LIVE_MODEL` (default `gemini-4-live`) can be set the same way to switch models. The key never reaches the browser:
-`web/api/live-token.js` hands out short-lived, single-use tokens.
+Optional: `LIVE_MODEL` (default `gemini-4-live`) and `VISION_MODEL` (default `gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite`).
+Gemini features need a signed-in user, so strangers cannot spend the key's credit.
 
 ## How it works, in one paragraph
 
@@ -84,7 +78,7 @@ src/                      the whole pipeline (Python)
   train_intent.py         intent model: what the user wants (ours, runs in the browser)
 colab/train_voice_model.ipynb   the same training pipeline, for Google Colab
 checkpoints/model_best.pt       the trained model
-web/                      the voice assistant website (Vercel): js/ app code, api/ token endpoint, model.onnx
+web/                      the app (Vercel): js/ screens and logic, api/ accounts, sync, scanning, Gemini tokens
 logs/                     training history and test results
 docs/                     the team report (PDF)
 ```
