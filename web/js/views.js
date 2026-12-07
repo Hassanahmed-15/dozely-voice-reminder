@@ -31,7 +31,7 @@ export function landing(app) {
         <div class="float f2"><span class="fi" style="background:var(--amber-soft);color:var(--amber)">${icon("cart")}</span><div><b>Augmentin</b><small>3 left · refill tomorrow</small></div></div>
         <div class="float f3"><span class="fi" style="background:var(--red-soft);color:var(--red)">${icon("alert")}</span><div><b>Double-check</b><small>Panadol + Calpol: same medicine</small></div></div>
         <div class="phone"><div class="phone-in"><div class="phone-notch"></div>
-          <div class="ph-top"><small>Good evening</small><h4>Hassan's medicines</h4></div>
+          <div class="ph-top"><small>Good evening</small><h4>Sarah's medicines</h4></div>
           <div class="ph-orb"></div>
           <div class="ph-chat">
             <div class="bub me">Panadol raat 10 baje yaad dilana</div>
@@ -102,7 +102,7 @@ export function authView(app, mode = "signin") {
   <div class="auth-form"><form class="auth-card" novalidate>
     <h1>${up ? "Create your account" : "Sign in"}</h1>
     <div class="seg"><button type="button" class="${up ? "" : "on"}" data-go="signin">Sign in</button><button type="button" class="${up ? "on" : ""}" data-go="signup">Create account</button></div>
-    ${up ? `<label class="field">Your name<input name="name" autocomplete="name" placeholder="e.g. Hassan Ahmed" required></label>` : ""}
+    ${up ? `<label class="field">Your name<input name="name" autocomplete="name" placeholder="e.g. Sarah Khan" required></label>` : ""}
     <label class="field">Email<input name="email" type="email" autocomplete="email" placeholder="you@example.com" required></label>
     <label class="field">Password ${up ? "<small>At least 8 characters</small>" : ""}<input name="password" type="password" autocomplete="${up ? "new-password" : "current-password"}" minlength="8" required></label>
     <div class="err" role="alert"></div>
