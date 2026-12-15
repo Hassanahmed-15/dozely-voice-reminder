@@ -11,7 +11,7 @@ export async function fetchToken(accessCode) {
 
 /** Plays 24 kHz PCM chunks back to back and reports the output level. */
 export class Player {
-  constructor(onLevel = () => {}) { this.onLevel = onLevel; this.sources = new Set(); }
+  constructor(onLevel = () => {}) { this.onLevel = onLevel; this.sources = new Set(); this.quietUntil = 0; }
   ensure() {
     if (!this.ctx) {
       this.ctx = new AudioContext();
@@ -45,10 +45,11 @@ export class Player {
     src.start(this.head);
     this.head += b.duration;
     this.sources.add(src);
-    src.onended = () => { this.sources.delete(src); if (!this.sources.size) this.onIdle?.(); };
+    src.onended = () => { this.sources.delete(src); if (!this.sources.size) { this.quietUntil = performance.now() + 450; this.onIdle?.(); } };
   }
-  get busy() { return this.sources.size > 0; }
-  stop() { for (const s of this.sources) { try { s.stop(); } catch {} } this.sources.clear(); this.head = 0; }
+  // True while speaking and for a moment after, so the mic does not pick up our own voice.
+  get busy() { return this.sources.size > 0 || performance.now() < this.quietUntil; }
+  stop() { for (const s of this.sources) { try { s.stop(); } catch {} } this.sources.clear(); this.head = 0; this.quietUntil = performance.now() + 250; }
 }
 
 export class LiveBrain {
@@ -131,6 +132,7 @@ export class LiveBrain {
   }
 
   async startListening() {
+    this.player.ensure(); // inside the tap, so phones allow sound
     await this.connect();
     this.listening = true;
     let pending = [];
@@ -138,6 +140,8 @@ export class LiveBrain {
     this.mic = new Mic({
       onLevel: (v) => { if (!this.player.busy) this.onLevel?.(v); },
       onChunk: (x) => {
+        // Half duplex: while Dozely speaks, the speakers leak into the mic and Gemini would hear itself.
+        if (this.player.busy) { pending = []; n = 0; return; }
         pending.push(x); n += x.length;
         if (n >= 1600) { // every 0.1 s
           const all = new Float32Array(n); let o = 0;
