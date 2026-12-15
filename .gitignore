@@ -30,3 +30,4 @@ web/.env*
 
 # private briefing PDFs
 *_Brief*.pdf
+private/
